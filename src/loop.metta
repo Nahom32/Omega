@@ -1,3 +1,4 @@
+(= (maxSessionCycles) (empty))
 (= (maxNewInputLoops) (empty))
 (= (maxWakeLoops) (empty))
 (= (sleepInterval) (empty))
@@ -9,7 +10,8 @@
 (= (showStartupVersion) (empty))
 
 (= (initLoop)
-   (progn (configure maxNewInputLoops 50) ;20
+   (progn (configure maxSessionCycles 0) ; zero keeps the loop unbounded
+          (configure maxNewInputLoops 50) ;20
           (configure maxWakeLoops 1)
           (configure sleepInterval 1) ;10
           (configure provider Anthropic)
@@ -100,17 +102,26 @@
       (log INFO "loop" (---------iteration $k))
 
       (heartbeat $k)
-      (let* (($msgrcv (string-safe (repr (receive))))
+      (let* (($received (repr (receive)))
+             ($msgrcv (string-safe $received))
              ($msgnew (prog1 (and (> (string_length $msgrcv) 0) (!= $msgrcv (get-state &prevmsg)))
                              (if (> (string_length $msgrcv) 0) (change-state! &prevmsg $msgrcv) _)))
              ($msg (get-state &prevmsg))
+             ($_ (if $msgnew (coreLoopIngestReceived $msg $received) _))
              ($loopSignal (context-event (Input $msg $msgnew)))
              ($_ (if (and (> $k 1) $msgnew) (change-state! &loops (maxNewInputLoops)) _))
-             ($prompt (getContext)))
+             ($_ (change-state! &core-loop-new-message $msgnew))
+             ($_ (coreLoopPrepare))
+             ($prompt (coreLoopContext)))
 
          (if (> (get-state &loops) 0)
-             (let* (($_ (change-state! &nextWakeAt (+ (get_time) (wakeupInterval))))
-                    ($_ (log INFO "loop" $loopSignal))
+           (let* (($_ (change-state! &nextWakeAt (+ (get_time) (wakeupInterval))))
+                  ($dispatchTicket (coreLoopDispatchBegin))
+                  ($commandPlan (coreLoopCommandPlan)))
+            (case $commandPlan (
+             ((HostCommands $hostCommands) (runHostCommands $dispatchTicket $msg $msgnew $hostCommands))
+             (ModelCommands
+             (let* (($_ (log INFO "loop" $loopSignal))
                     ($system (llmRequestMessage role "system" content $prompt))
                     ($_ (messagesAppend (llmRequestMessage role "user" content $loopSignal)))
                     ($request (llmRequest $system (messagesGet) (maxOutputToken) (reasoningMode) (collectTools)))
@@ -133,7 +144,7 @@
                                       (let ($callid $s) (superpose $resp)
                                         (let $result
                                           (if (HandleError (quote $s) $error) $error
-                                            (let $rc (catch (let $R (collapse (eval $s)) (py-call (helper.normalize_string $R))))
+                                            (let $rc (catch (let $R (coreLoopDispatchCommand $dispatchTicket $s) (py-call (helper.normalize_string $R))))
                                               (if (HandleError $rc $error) $error (strings-concat ("SUCCESS, RETURN: " $rc)))))
                                           (progn
                                             ($_ (log INFO "loop" (COMMAND_RETURN: ((quote $s) $result))))
@@ -144,7 +155,8 @@
                         (progn
                           (if (or $msgnew (not (== $sexpr ()))) (addToHistory $msg $sexpr $msgnew) _)
                           (context-event (AfterTools $requestContext $sexpr (get-state &command-batch-results)))
-                          (change-state! &lastresults (string-safe (repr (get-state &command-batch-results))))))
+                          (change-state! &lastresults (string-safe (repr (get-state &command-batch-results)))))))
+             ($invalid (rejectCommandPlan $invalid)))))
              (if (> (get_time) (get-state &nextWakeAt))
                  (change-state! &loops (+ 1 (maxWakeLoops)))
                  (context-event Idle))))
@@ -152,7 +164,46 @@
       (sleep (sleepInterval))
                       (cut)
                       (gc)
-                      (omega (+ 1 $k))))
+                      (if (and (> (maxSessionCycles) 0) (>= $k (maxSessionCycles)))
+                          True
+                          (omega (+ 1 $k)))))
+
+;; One command through the dispatch callback, reported like a model tool call:
+;; "SUCCESS, RETURN: ..." or the ALERT_FAILED text that HandleError records.
+;; Example: (dispatchLoopCommand LegacyDispatch (quote (send "hi"))) -> "SUCCESS, RETURN: ..."
+(= (dispatchLoopCommand $ticket $s)
+   (if (HandleError (quote $s) $error) $error
+       (let $rc (catch (let $R (coreLoopDispatchCommand $ticket $s) (py-call (helper.normalize_string $R))))
+          (if (HandleError $rc $error) $error (strings-concat ("SUCCESS, RETURN: " $rc))))))
+
+;; Runs commands a trusted command source selected, without a model request or
+;; tool-call IDs. Each command goes through the dispatch callback with the ticket
+;; taken before the request; errors, results, history and context events follow
+;; the model path.
+;; Example: (HostCommands ((send "ready"))) dispatches (send "ready") once.
+(= (runHostCommands $ticket $msg $msgnew $commands)
+   (let* (($_ (change-state! &error ()))
+          ($_ (change-state! &command-batch-results ()))
+          ($requestContext (context-event BeforeRequest))
+          ($returns (collapse
+             (let $s (superpose $commands)
+                (COMMAND_RETURN (quote $s) (dispatchLoopCommand $ticket $s))))))
+      (progn
+         (change-state! &command-batch-results $returns)
+         (if (or $msgnew (not (== $commands ()))) (addToHistory $msg $commands $msgnew) _)
+         (context-event (AfterTools $requestContext $commands $returns))
+         (change-state! &lastresults (string-safe (repr $returns))))))
+
+;; A command source returned neither ModelCommands nor (HostCommands ...): run
+;; nothing and ask no model; record the error for the next prompt.
+;; Example: (rejectCommandPlan Garbage) -> the error is recorded, nothing runs, and
+;; the previous batch's results are cleared.
+(= (rejectCommandPlan $plan)
+   (progn
+      (log ERROR "loop" (InvalidCommandPlan $plan))
+      (change-state! &error ((InvalidCommandPlan $plan)))
+      (change-state! &command-batch-results ())
+      (change-state! &lastresults (string-safe (repr (InvalidCommandPlan $plan))))))
 
 ; Legacy entry points.
 (= (omegaclaw) (omega))
