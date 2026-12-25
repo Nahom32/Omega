@@ -315,9 +315,19 @@
 
       ;; Relational states used in frame composition
       (change-state! &cfv2-relational-space ())
+      (cfv2-run-init-hook)
 
       ;; Hot focused frame cache.
       CONTEXT-FRAMES-V2-INITIALIZED))
+
+;; An integration may store a function name in &cfv2-init-hook; frame
+;; initialization calls it once. Unset, nothing runs. The plugin never binds the
+;; state, so an integration can register before or after this file loads.
+;; Example: (change-state! &cfv2-init-hook resetEvidence) -> called on each init.
+(= (cfv2-run-init-hook)
+   (case (catch (get-state &cfv2-init-hook))
+      (((Error $_ $_) True)
+       ($hook (eval ($hook))))))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;; Space append/index helpers
@@ -727,10 +737,29 @@
             (repr (cfv2-classification-frames))))))
 
 ;; To be used as a tool for the agent.
-(= (cfv2-get-relation $currentframeID)
+;; Every stored relation that involves the frame, whatever any filter decides.
+;; Example: (cfv2-relations-of "Frame-1") -> each Relation naming Frame-1
+(= (cfv2-relations-of $currentframeID)
    (let $frameIDAtom (sread $currentframeID)
       (filter-atom (get-state &cfv2-relational-space) (Relation (FrameID-1 $a) (FrameID-2 $b) (Class $class) (Reason $reason) (Confidence $conf))
          (or (== $frameIDAtom $a) (== $frameIDAtom $b)))))
+
+;; The relations frame composition uses: those of the frame that the registered
+;; filter keeps. Unset, every relation is kept.
+;; Example: (cfv2-get-relation "Frame-1") -> the kept relations naming Frame-1
+(= (cfv2-get-relation $currentframeID)
+   (filter-atom (cfv2-relations-of $currentframeID) $relation
+      (cfv2-relation-kept $relation)))
+
+;; An integration may store a one-argument function name in &cfv2-relation-filter
+;; to decide which relations composition keeps, for example to leave out those
+;; verification refuted. The plugin never binds the state, so registration works
+;; in any load order.
+;; Example: (change-state! &cfv2-relation-filter keepRelation)
+(= (cfv2-relation-kept $relation)
+   (case (catch (get-state &cfv2-relation-filter))
+      (((Error $_ $_) True)
+       ($keep (eval ($keep $relation))))))
 
 (= (cfv2-relation-context-level $class)
    (case $class (
