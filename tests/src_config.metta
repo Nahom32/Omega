@@ -72,3 +72,15 @@
 !(test (configGetByKey arg_env val_default) val_env)
 !(test (configGetByKey arg_config val_default) val_config)
 !(test (configGetByKey arg_notexist val_default) val_default)
+
+; Configuring a key again replaces its value rather than adding a second one.
+!(configure arg_config val_default)
+!(configure arg_config val_default)
+!(test (collapse (arg_config)) (val_config))
+
+; An earlier definition with a different value, such as a placeholder, is replaced.
+(= (arg_replaced) stale)
+!(configure arg_replaced val_default)
+!(test (collapse (arg_replaced)) (val_default))
+
+!(cleanup)

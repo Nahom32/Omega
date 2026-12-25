@@ -5,10 +5,12 @@ Every tunable in Omega is declared as `(= (name) (empty))` and later bound by a 
 ```metta
 (= (configure $name $default)
    (let $value (configGetByKey $name $default)
-        (add-atom &self (= ($name) $value))))
+     (progn
+       (collapse (match &self (= ($name) $old) (remove-atom &self (= ($name) $old))))
+       (add-atom &self (= ($name) $value)))))
 ```
 
-This resolves the value through the Python configuration layer, using command-line overrides, environment variables, YAML configuration, and the caller's default in that order.
+This resolves the value through the Python configuration layer, using command-line overrides, environment variables, YAML configuration, and the caller's default in that order. The new definition replaces every earlier one, including the `(empty)` placeholder, so `($name)` has exactly one value even when a module initializes twice.
 
 ## Loop (`src/loop.metta`, `initLoop`)
 

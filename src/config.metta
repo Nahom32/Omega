@@ -7,10 +7,13 @@
 
 ; Get the value of the $key (use $default if $key is not found) and add ($key)
 ; function to the atomspace to allow using MeTTa call for getting the
-; parameter's value.
+; parameter's value. Configuring a key again replaces its earlier definition, so
+; ($key) always has one value even when a module initializes twice.
 (= (configure $key $default)
    (let $value (configGetByKey $key $default)
-     (add-atom &self (= ($key) $value))))
+     (progn
+       (collapse (match &self (= ($key) $old) (remove-atom &self (= ($key) $old))))
+       (add-atom &self (= ($key) $value)))))
 
 ; Get configuration parameter from the list of sources: (1) command line
 ; parameters, (2) environment variable with OMEGA_$key name, (3)
